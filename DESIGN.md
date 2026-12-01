@@ -72,8 +72,8 @@ Dark, neutral, optically quiet. Slightly warm graphite surfaces, clean typograph
 ## 04 · Layout grid and orientation
 
 - **Android edge-to-edge:** respect status/navigation insets and cutouts, but do not permanently reserve blank bands where system bars are hidden in immersive capture.
-- **Portrait:** 16dp side-safe margin, 8dp inter-control gap; bottom record dock anchored above system gesture area; full-height live view where aspect permits. Avoid expanding filter rail until preview becomes unusable.
-- **Landscape:** 12–16dp safe inset; telemetry in a stable top instrument bar; record, gallery and recording status on a right rail; quick monitoring switches on left; viewfinder in the middle.
+- **Portrait:** put the mode selector and shutter in a dock below the viewfinder, above the system gesture area.
+- **Landscape:** put the same controls in one rail beside the viewfinder. The left-handed setting moves the rail across the frame. Apply system bar and cutout insets before laying out the rail.
 - **Width classes:** compact `<600dp`, medium `600–839dp`, expanded `>=840dp`. Medium/expanded panels can dock beside the viewfinder; compact opens an overlaid bottom sheet/drawer.
 - **Do not scale controls proportionally with screen pixels.** Respect dp, density and font scale independently. The UI should remain touchable on a 5.8-inch phone and a tablet.
 - **Landscape-only precision tools:** not allowed. When width is tight, tabs scroll and controls stack, while keeping every tool discoverable.
@@ -81,33 +81,23 @@ Dark, neutral, optically quiet. Slightly warm graphite surfaces, clean typograph
 
 ## 05 · Anatomy of the camera
 
-### Simple capture
+### Capture
 
-`Top: Settings · [Simple | Pro] · output summary`  
-`Center: actual viewfinder · tap focus · active guide · optional level`  
-`Bottom of preview: look intensity (on demand), minimal exposure summary`  
-`Look rail: 4 visible previews, horizontal scroll, current look named`  
-`Dock: Gallery · Record · Flip camera (or lens selector) · tools`
+- Give the live frame the largest available region. Fit the camera feed to the viewfinder and place controls beside or below it.
+- Center the shutter in its dock. Use a grouped Photo and Video selector, a lens switch when the device exposes multiple cameras, and a single Pro action. Put last-capture review next to the shutter when media is available.
+- Request camera access at the viewfinder and microphone access when recording with audio enabled. Show elapsed time while recording. Keep status and warnings at the edge of the preview.
+- Keep tap-to-focus and the hold gesture for autofocus where supported. Guides, scopes, horizon, and A/B comparison appear when enabled under Guides & monitoring.
 
-- Open to a visible camera frame, never onboarding before record. Camera/microphone permissions should be requested with a clear explanation at point of need.
-- Default to the last verified recording configuration with a conservative fallback (1080p30 SDR where available), not a best-guess 4K.
-- Long-press the viewfinder for AE/AF lock where physically supported; otherwise explain active mechanism.
-- A/B compare is **press-and-hold** on the preview compare button. Release returns to the selected look. A voice accessibility action also exists.
-- Swiping the look rail does not change the look accidentally; tapping a thumbnail previews/commits, then optionally adjusts intensity.
+### Photo Auto Look review
 
-### Pro capture
+- After a single JPEG, show the thumbnail in the dock when the review is ready. Keep the shutter available while the thumbnail is prepared.
+- The review sheet shows Original and Auto Look as selectable views of the same saved photo. Close returns to capture. Dismiss look clears the recommendation. The JPEG in the gallery is preserved.
 
-`Top: actual RES · FPS · shutter/exposure · ISO · WB · active lens · codec/profile`  
-`Left: guides · scopes · peaking · zebras · more`  
-`Viewfinder: scene + only requested overlays`  
-`Right: red REC / STOP · clip browser · primary manual drawer`  
-`Bottom: meters · remaining storage/time estimate · look/output mode status`
+### Pro controls
 
-- Tapping a telemetry value opens its anchored precision drawer. **One value is editable at a time.**
-- Tapping `PRO` does not force manual control or change exposure. It changes visibility only.
-- When shooting starts, freeze topology of the HUD. Never move the record button because a heat warning appears.
-- Status during record is timecode `REC 00:00:12` with a high-contrast red dot; no decorative flashing animation beyond a subtle status pulse.
-- State `LOOK BAKED` vs `LOOK PREVIEW / CLEAN FILE` is visible before record and in clip metadata.
+- Open a Material bottom sheet for exposure, focus, white balance, format, lens, audio, looks, monitoring, and settings. The header stays available as the content scrolls. A section can return to Pro or close to the camera.
+- Camera readouts and audio meters live under Guides & monitoring and Audio. The camera panel still explains unsupported features for the current lens and capture mode.
+- In Video, choose one of the existing Clean or Baked output paths to preview a grade. The file mode is indicated near the preview and recorded in clip metadata.
 
 ### Manual control sheet
 
@@ -127,9 +117,9 @@ Distinguish **Look** (color + effects) from **Capture Preset** (look + capture c
 
 | Component | Anatomy | Interaction, states and constraints |
 | --- | --- | --- |
-| `ModeSwitch` | Simple / Pro | Always shown; switching modes retains live capture settings |
+| `CaptureModeSwitch` | Photo / Video | Reports the selected mode and is locked while capture is active |
 | `RecordButton` | 64–76dp circular hitbox, white ring, red center | Idle / starting / recording / stopping / failed; never moves; read `Recording, stop` via TalkBack |
-| `TelemetryCell` | label (11–12sp), numeric (14–16sp), optional status dot | Taps open corresponding control; `—` instead of fabricated telemetry |
+| Camera readouts | Label and camera-reported value | Visible in Guides & monitoring; configurable with the readout visibility controls |
 | `PrecisionSlider` | name, value, [-/+], track, ticks optional | 48dp touch field, hysteresis, coarse/fine swipe; live preview; reset & confirm when destructive |
 | `CapabilityMark` | Native / Assisted / Unavailable + icon | Includes plain-language help; per lens and mode; never relies on color alone |
 | `ControlRow` | icon, title, value, capability, caret | min 56dp height, expanding details, keeps focus in sheet |
@@ -159,10 +149,10 @@ Distinguish **Look** (color + effects) from **Capture Preset** (look + capture c
 ## 08 · Screen inventory (implementation-ready)
 
 1. **Permission explainer:** camera and audio only when necessary; offline-first; no account gate.
-2. **Simple capture:** full viewfinder, looks, record, quick settings.
-3. **Pro capture landscape:** central viewfinder, fixed rails, readout bar, monitoring tray.
-4. **Pro capture portrait:** stacked controls with horizontal telemetry scroll; all tools present.
-5. **Manual controls:** Exposure, Focus, WB, Camera, Audio tabs; capability marks.
+2. **Portrait capture:** viewfinder and bottom shutter dock.
+3. **Landscape capture:** viewfinder and one side rail, with a left-handed option.
+4. **Pro controls:** a modal entry to camera settings, looks, and monitoring.
+5. **Manual controls:** exposure, focus, white balance, lens, and audio panels with capability marks.
 6. **Monitoring:** histogram, waveform, vectorscope, false color, zebras, peaking, safe guides.
 7. **Look Lab:** split preview, grade, LUT, film stack and save.
 8. **Looks Library:** curated packs, imported `.cube`, favorites, input-profile compatibility.

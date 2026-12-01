@@ -5,12 +5,23 @@ import kotlin.math.min
 
 data class AutoLookChoice(val name: String, val strength: Float, val reason: String)
 
+internal data class SceneStats(
+    val brightness: Float,
+    val chroma: Float,
+    val warmth: Float,
+    val green: Float,
+    val brightShare: Float,
+    val darkShare: Float,
+)
+
 /**
  * Lightweight SDR scene analysis of the 64x36 RGBA scope buffer. No camera frames leave the phone.
  * This recommends a creative look, not a technically calibrated scene classification.
  */
 object SceneAutoLook {
-    fun recommend(pixels: ByteArray): AutoLookChoice? {
+    fun recommend(pixels: ByteArray): AutoLookChoice? = measure(pixels)?.let(::recommend)
+
+    internal fun measure(pixels: ByteArray): SceneStats? {
         if (pixels.size != 64 * 36 * 4) return null
         var brightness = 0f
         var chroma = 0f
@@ -31,13 +42,13 @@ object SceneAutoLook {
             if (y > .87f) highlights++
             if (y < .16f) shadows++
         }
-        brightness /= count
-        chroma /= count
-        warmth /= count
-        green /= count
+        return SceneStats(brightness / count, chroma / count, warmth / count, green / count,
+            highlights.toFloat() / count, shadows.toFloat() / count)
+    }
+
+    internal fun recommend(scene: SceneStats): AutoLookChoice? {
+        val (brightness, chroma, warmth, green, brightShare, darkShare) = scene
         if (brightness < .035f) return null // covered lens or near-black frame
-        val brightShare = highlights.toFloat() / count
-        val darkShare = shadows.toFloat() / count
         return when {
             brightness < .26f && chroma > .23f ->
                 AutoLookChoice("Neon Nocturne", .54f, "Colorful low-light scene")

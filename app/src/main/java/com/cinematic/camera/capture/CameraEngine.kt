@@ -62,6 +62,7 @@ import com.cinematic.camera.color.Grade
 import com.cinematic.camera.color.toJson
 import com.cinematic.camera.media.Clips
 import com.cinematic.camera.media.PhotoGrade
+import com.cinematic.camera.media.PhotoReview
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -172,6 +173,7 @@ class CameraEngine(context: Context, private val owner: LifecycleOwner) {
     private var edgeThreshold = .5f
     private var autoLookSamples = false
     val clips = Clips(app)
+    internal val photoReview = PhotoReview(app, scope)
     private var view: PreviewView? = null
     private var provider: ProcessCameraProvider? = null
     private var camera: Camera? = null
@@ -653,6 +655,9 @@ class CameraEngine(context: Context, private val owner: LifecycleOwner) {
     @SuppressLint("MissingPermission")
     fun start(selectedGrade: Grade) {
         val current = state.value
+        if (disposed || current.active) return
+        if (current.photoMode) photoReview.clear()
+        if (!permission(Manifest.permission.CAMERA)) { tell("Allow camera access to capture."); return }
         if (current.recovering) { tell("Checking interrupted recordings."); return }
         if (current.photoMode) { capturePhoto(selectedGrade); return }
         val capture = video ?: return
@@ -896,6 +901,9 @@ class CameraEngine(context: Context, private val owner: LifecycleOwner) {
             }
             val message = "${saved.size} original photo(s) saved" + if (copies > 0) " · $copies graded copy/copies" else ""
             stateFlow.update { it.copy(busy = Take.IDLE, message = listOfNotNull(message, failure).joinToString(". ")) }
+            if (!raw && !bracket && !cancelPhoto && !disposed) {
+                saved.singleOrNull()?.let { (title, uri) -> photoReview.saved(uri, title) }
+            }
         }
     }
 
@@ -1093,6 +1101,7 @@ class CameraEngine(context: Context, private val owner: LifecycleOwner) {
 
     fun close() {
         disposed = true
+        photoReview.close()
         remote.close()
         runCatching { audioManager?.unregisterAudioDeviceCallback(audioDevices) }
         stop()
