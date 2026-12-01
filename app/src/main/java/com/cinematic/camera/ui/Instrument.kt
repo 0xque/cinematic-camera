@@ -81,24 +81,13 @@ internal fun Key(label: String, modifier: Modifier = Modifier, selected: Boolean
 }
 
 @Composable
-internal fun Telemetry(label: String, value: String, enabled: Boolean = true, emphasized: Boolean = false, action: () -> Unit) {
-    Column(Modifier.widthIn(min = 72.dp).heightIn(min = 56.dp)
-        .clickable(enabled = enabled, role = Role.Button, onClick = action)
-        .padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.Center) {
-        Text(label, color = Muted, style = MaterialTheme.typography.bodySmall)
-        Text(value, style = Numeric, color = if (emphasized) Amber else Paper)
-    }
-    VerticalDivider(Modifier.height(32.dp), color = Rule)
-}
-
-@Composable
 internal fun RecordKey(take: Take, enabled: Boolean, action: () -> Unit, photo: Boolean = false) {
     val label = when (take) {
         Take.IDLE -> if (photo) "Take photo" else "Record video"
         Take.STARTING -> if (photo) "Capturing photo" else "Starting recording"
         Take.RECORDING -> "Recording, stop"
         Take.STOPPING -> "Stopping recording"
-        Take.VERIFYING -> "Verifying saved video"
+        Take.VERIFYING -> if (photo) "Saving JPEG look copies" else "Verifying saved video"
     }
     Box(Modifier.size(72.dp).clip(CircleShape)
         .semantics { contentDescription = label }

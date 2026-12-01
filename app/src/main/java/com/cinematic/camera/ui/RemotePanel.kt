@@ -21,7 +21,7 @@ internal fun RemotePanel(link: RemoteLink) {
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         peers = link.peers()
     }
-    Hint("Pair two Android devices in system Bluetooth settings. Open Cinematic Camera on both.")
+    Hint("Pair two Android devices in system Bluetooth settings. Open camX on both.")
     if (Build.VERSION.SDK_INT >= 31 && !link.permitted()) {
         Key("Allow nearby devices", Modifier.fillMaxWidth()) { permission.launch(Manifest.permission.BLUETOOTH_CONNECT) }
         return

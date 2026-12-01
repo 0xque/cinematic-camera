@@ -35,19 +35,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal fun List<Clip>.latestCapturedVideo(): Clip? =
+    firstOrNull { it.details.optJSONObject("capture")?.optString("pipeline") != "EXPORT" }
+
 @Composable
-internal fun MediaPanel(engine: CameraEngine, revision: Int, export: (String, String) -> Unit, modifier: Modifier = Modifier) {
+internal fun MediaPanel(engine: CameraEngine, revision: Int, export: (String, String) -> Unit,
+                        modifier: Modifier = Modifier, openLatest: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var clips by remember { mutableStateOf(emptyList<Clip>()) }
     var search by remember { mutableStateOf("") }
-    var selected by remember { mutableStateOf<Clip?>(null) }
+    var selected by remember(openLatest) { mutableStateOf<Clip?>(null) }
     var delete by remember { mutableStateOf<Clip?>(null) }
     var playing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableStateOf<Int?>(null) }
     var exporting by remember { mutableStateOf<Job?>(null) }
-    LaunchedEffect(revision) { clips = withContext(Dispatchers.IO) { engine.clips.list() } }
+    var showLatest by remember(openLatest) { mutableStateOf(openLatest) }
+    LaunchedEffect(revision, openLatest) {
+        clips = withContext(Dispatchers.IO) { engine.clips.list() }
+        if (showLatest) {
+            selected = clips.latestCapturedVideo()
+            showLatest = false
+        }
+    }
     selected?.let { clip ->
         Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {

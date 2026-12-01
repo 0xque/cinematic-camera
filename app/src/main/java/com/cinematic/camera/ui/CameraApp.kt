@@ -13,10 +13,7 @@ import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -29,6 +26,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -38,6 +39,8 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cinematic.camera.capture.CameraEngine
 import com.cinematic.camera.capture.CaptureState
@@ -53,6 +56,7 @@ import com.cinematic.camera.color.Look
 import com.cinematic.camera.color.LookStorage
 import com.cinematic.camera.color.SavedLook
 import com.cinematic.camera.color.originalLooks
+import com.cinematic.camera.media.PhotoReviewState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -62,31 +66,28 @@ import org.json.JSONObject
 import kotlin.math.log10
 
 private val Context.preferences by preferencesDataStore("instrument")
-private val proKey = booleanPreferencesKey("pro")
 private val audioKey = booleanPreferencesKey("audio")
 private val liteKey = booleanPreferencesKey("lite_preview")
 private val favoriteKey = stringSetPreferencesKey("favorites")
 private val leftKey = booleanPreferencesKey("left_handed")
 private val hudKey = stringSetPreferencesKey("hidden_hud")
 private val horizonKey = booleanPreferencesKey("horizon")
-private val quickLooks by lazy {
-    val featured = listOf("Neutral", "Golden Hour", "Film Print", "Steel Blue")
-    originalLooks.sortedBy { featured.indexOf(it.name).takeIf { index -> index >= 0 } ?: featured.size }
-}
 internal enum class Drawer(val label: String) {
     OUTPUT("Output"), EXPOSURE("Exposure"), FOCUS("Focus"), WB("White balance"),
-    LENS("Lens"), AUDIO("Audio"), TOOLS("Manual controls"), LOOKS("Looks & presets"),
-    MEDIA("Media library"), COLORIST("Auto Look & colorist"), PRODUCTION("Production & motion"), REMOTE("Paired camera remote"), SETTINGS("Settings & diagnostics"), MONITOR("Monitoring")
+    LENS("Lens"), AUDIO("Audio"), TOOLS("Pro controls"), LOOKS("Looks & presets"),
+    MEDIA("Media library"), VIDEO_REVIEW("Media library"), PHOTO_REVIEW("Photo Auto Look"), COLORIST("Auto Look & colorist"), PRODUCTION("Production & motion"), REMOTE("Paired camera remote"), SETTINGS("Settings & diagnostics"), MONITOR("Guides & monitoring")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CameraApp(engine: CameraEngine) {
     val context = LocalContext.current
-    val state by engine.state.collectAsStateWithLifecycle()
+    var hasCamera by remember { mutableStateOf(context.granted(Manifest.permission.CAMERA)) }
+    val cameraState by engine.state.collectAsStateWithLifecycle()
+    val state = if (hasCamera) cameraState else cameraState.copy(ready = false)
+    val photoReview by engine.photoReview.state.collectAsStateWithLifecycle()
     val remoteState by engine.remote.state.collectAsStateWithLifecycle()
     val prefs by context.preferences.data.collectAsStateWithLifecycle(initialValue = null)
-    val pro = prefs?.get(proKey) ?: false
     val left = prefs?.get(leftKey) ?: false
     val hiddenHud = prefs?.get(hudKey).orEmpty()
     val horizon = prefs?.get(horizonKey) ?: false
@@ -100,7 +101,6 @@ fun CameraApp(engine: CameraEngine) {
         scope.launch { context.preferences.edit { it[audioKey] = enabled } }
     }
     val storage = remember { LookStorage(context) }
-    var hasCamera by remember { mutableStateOf(context.granted(Manifest.permission.CAMERA)) }
     var drawer by rememberSaveable { mutableStateOf<Drawer?>(null) }
 
     var guide by rememberSaveable { mutableStateOf("Off") }
@@ -109,11 +109,21 @@ fun CameraApp(engine: CameraEngine) {
     var edgeSensitivity by rememberSaveable { mutableIntStateOf(50) }
     var largeScope by rememberSaveable { mutableStateOf(false) }
     var clearPreview by rememberSaveable { mutableStateOf(false) }
+    var showCompare by rememberSaveable { mutableStateOf(false) }
     var lab by rememberSaveable { mutableStateOf(false) }
-    val library = drawer == Drawer.LOOKS || drawer == Drawer.MEDIA
+    LaunchedEffect(state.photoMode) {
+        if (!state.photoMode && drawer == Drawer.PHOTO_REVIEW) drawer = null
+    }
+    val library = drawer == Drawer.LOOKS || drawer == Drawer.MEDIA || drawer == Drawer.VIDEO_REVIEW
+    var hasRecentVideo by remember { mutableStateOf(false) }
+    LaunchedEffect(state.photoMode, state.clipRevision, library) {
+        if (!state.photoMode && !library) {
+            hasRecentVideo = withContext(Dispatchers.IO) { engine.clips.list().latestCapturedVideo() != null }
+        }
+    }
     BackHandler(library || lab) { if (library) drawer = null else lab = false }
-    LaunchedEffect(library) { engine.pausePreview(library) }
-    fun selectMode(value: Boolean) { scope.launch { context.preferences.edit { it[proKey] = value } } }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { hasCamera = context.granted(Manifest.permission.CAMERA) }
+    LaunchedEffect(library, hasCamera, state.active) { engine.pausePreview(library || !hasCamera) }
     LaunchedEffect(instrument, lab, clearPreview, library) { engine.scopes(instrument != ScopeMode.OFF && !lab && !clearPreview && !library) }
     LaunchedEffect(instrument, lab, clearPreview, library, zebraLevel, edgeSensitivity) {
         val mode = if (lab || clearPreview || library) 0 else when (instrument) {
@@ -157,9 +167,17 @@ fun CameraApp(engine: CameraEngine) {
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         hasCamera = it
     }
+    var pendingPermissionForPhoto by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val recordPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        if (result.values.all { it }) engine.start(if (state.photoMode) photoGrade else grade)
-        else engine.tell("Permission denied. Microphone audio can be turned off in Settings.")
+        val requestedPhoto = pendingPermissionForPhoto
+        pendingPermissionForPhoto = null
+        if (requestedPhoto != null && engine.state.value.photoMode == requestedPhoto) {
+            when {
+                result[Manifest.permission.WRITE_EXTERNAL_STORAGE] == false -> engine.tell("Storage permission is required to save.")
+                result[Manifest.permission.RECORD_AUDIO] == false -> engine.tell("Allow microphone access or turn audio off in Settings.")
+                result.isNotEmpty() && result.values.all { it } -> engine.start(if (requestedPhoto) photoGrade else grade)
+            }
+        }
     }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
@@ -185,6 +203,14 @@ fun CameraApp(engine: CameraEngine) {
         }
         grade = value
         if (state.pipeline == Pipeline.DIRECT && value != Grade()) engine.configure(pipeline = Pipeline.CLEAN)
+    }
+    fun openLab() {
+        if (state.active) return
+        if (state.profile.hdr) { engine.tell("Select SDR to open Look Lab."); drawer = Drawer.OUTPUT; return }
+        if (state.photoMode) engine.photoMode(false)
+        drawer = null
+        if (engine.state.value.pipeline == Pipeline.DIRECT) engine.configure(pipeline = Pipeline.CLEAN)
+        lab = true
     }
     fun openColorist() {
         if (state.active) return
@@ -333,6 +359,11 @@ fun CameraApp(engine: CameraEngine) {
             engine.stop()
             return
         }
+        if (!context.granted(Manifest.permission.CAMERA)) {
+            hasCamera = false
+            if (state.photoMode) engine.photoReview.clear()
+            return
+        }
         val permissions = buildList {
             if (!state.photoMode && state.audio && !context.granted(Manifest.permission.RECORD_AUDIO)) add(Manifest.permission.RECORD_AUDIO)
             if (Build.VERSION.SDK_INT < 29 && !context.granted(Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
@@ -340,7 +371,11 @@ fun CameraApp(engine: CameraEngine) {
             }
         }
         if (permissions.isEmpty()) engine.start(if (state.photoMode) photoGrade else grade)
-        else recordPermissions.launch(permissions.toTypedArray())
+        else {
+            if (state.photoMode) engine.photoReview.clear()
+            pendingPermissionForPhoto = state.photoMode
+            recordPermissions.launch(permissions.toTypedArray())
+        }
     }
     fun applySaved(item: SavedLook) {
         if (state.profile.hdr) { engine.tell("Select SDR before applying a video look preset."); drawer = Drawer.OUTPUT; return }
@@ -393,48 +428,80 @@ fun CameraApp(engine: CameraEngine) {
         if (choice.fps != null && rate == null) engine.tell("${choice.name} requested ${choice.fps} fps. This lens and resolution use Auto.")
     }
 
-    val autoStatus = if (autoLook) when {
-        state.profile.hdr -> "Auto Look paused · HLG capture"
-        state.pipeline == Pipeline.DIRECT -> "Auto Look paused · Direct capture"
-        state.active -> "Auto Look locked · ${grade.look.name}"
-        else -> "Auto Look · ${grade.look.name} · ${autoReason ?: "Analyzing scene…"}"
-    } else null
-    val notice = state.warning ?: if (state.audioIssue && state.active) "Microphone reported an error." else state.message
-    val remoteNotice = if (remoteState.role != "Off") "Bluetooth ${remoteState.role} · ${remoteState.peer}" else null
+    var recentMessage by remember(state.message) { mutableStateOf(state.message) }
+    LaunchedEffect(state.message) {
+        if (state.message != null) {
+            delay(6_000)
+            recentMessage = null
+        }
+    }
+    val recording = state.busy == Take.RECORDING
+    val notice = state.warning ?: when {
+        state.active && state.audioIssue -> "Microphone reported an error."
+        recording && state.audioMuted -> "Microphone muted."
+        recording && state.audioInputChanged -> "Audio input changed."
+        hasCamera && !state.active && state.recovering -> "Checking interrupted recordings…"
+        hasCamera && !state.active && !state.ready -> state.message ?: "Starting camera…"
+        state.photoMode && photoReview == PhotoReviewState.Unavailable -> "Photo preview unavailable. Check the saved JPEG in your gallery."
+        else -> recentMessage
+    }
     val live = remember {
         movableContentOf<Modifier, String, Boolean, () -> Unit> { modifier, frame, available, permission ->
             Viewfinder(engine, view, modifier, frame, available, permission)
         }
     }
-    BoxWithConstraints(Modifier.fillMaxSize().background(Ink).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        val landscape = maxWidth > maxHeight && maxWidth >= 600.dp
-        SideEffect {
-            view.scaleType = if (!landscape && (!pro || lab)) PreviewView.ScaleType.FILL_CENTER else PreviewView.ScaleType.FIT_CENTER
+    val reviewKey: @Composable () -> Unit = {
+        if (state.photoMode && !state.active) {
+            PhotoReviewKey(photoReview) { drawer = Drawer.PHOTO_REVIEW }
+        } else if (!state.photoMode && !state.active && hasRecentVideo) {
+            IconKey(ToolIcon.LIBRARY, "Review last video") { drawer = Drawer.VIDEO_REVIEW }
         }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().background(Ink).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        val landscape = maxWidth > maxHeight && maxWidth >= 420.dp
         val liveContent: @Composable (Modifier) -> Unit = { modifier ->
-                Box(modifier.background(Color.Black)) {
-                    live(Modifier.fillMaxSize(), if (clearPreview && !lab) "Off" else guide, hasCamera) { cameraPermission.launch(Manifest.permission.CAMERA) }
-                    if (lab && split && hasCamera && !state.gpuFailed) {
-                        Box(Modifier.align(Alignment.Center).fillMaxHeight().width(1.dp).background(Paper.copy(alpha = .68f)))
-                        Hint("Before", Paper, Modifier.align(Alignment.BottomStart).padding(10.dp).background(Chrome).padding(5.dp))
-                        Hint("After", Paper, Modifier.align(Alignment.BottomEnd).padding(10.dp).background(Chrome).padding(5.dp))
+            Box(modifier.background(Color.Black)) {
+                live(Modifier.fillMaxSize(), if (clearPreview && !lab) "Off" else guide, hasCamera) {
+                    cameraPermission.launch(Manifest.permission.CAMERA)
+                }
+                if (lab && split && hasCamera && !state.gpuFailed) {
+                    Box(Modifier.align(Alignment.Center).fillMaxHeight().width(1.dp).background(Paper.copy(alpha = .68f)))
+                    Hint("Before", Paper, Modifier.align(Alignment.BottomStart).padding(10.dp).background(Chrome).padding(5.dp))
+                    Hint("After", Paper, Modifier.align(Alignment.BottomEnd).padding(10.dp).background(Chrome).padding(5.dp))
+                }
+                if (horizon && !lab && !clearPreview) HorizonOverlay(Modifier.align(Alignment.Center).size(140.dp, 48.dp))
+                if (!lab && !clearPreview && instrument != ScopeMode.OFF && state.pipeline != Pipeline.DIRECT) {
+                    ScopeOverlay(engine, instrument, Modifier.align(Alignment.TopEnd).padding(8.dp), zebraLevel, edgeSensitivity, largeScope)
+                }
+                if (showCompare && !clearPreview && !lab && state.pipeline != Pipeline.DIRECT && hasCamera && !state.active) {
+                    CompareKey(compare, Modifier.align(Alignment.BottomEnd).padding(8.dp)) { compare = it }
+                }
+                if (hasCamera) Column(Modifier.align(Alignment.TopCenter).padding(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (recording) Text("REC ${state.timecode}", Modifier.background(Ink, InstrumentShape).padding(8.dp),
+                        color = Record, style = Timecode)
+                    notice?.let {
+                        Hint(it, Amber, Modifier.background(Ink, InstrumentShape).padding(horizontal = 8.dp, vertical = 4.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite })
                     }
-                    if (remoteNotice != null && !lab) {
-                        Key("Remote · disconnect", Modifier.align(Alignment.TopStart).padding(6.dp), action = engine::disconnectRemote)
+                    if (remoteState.role != "Off" && !lab) {
+                        Hint("Bluetooth ${remoteState.role} · ${remoteState.peer}", Paper,
+                            Modifier.background(Ink, InstrumentShape).padding(4.dp))
                     }
-                    if (state.busy == Take.RECORDING) {
-                        Text("● REC ${state.timecode}", Modifier.align(Alignment.TopCenter).padding(top = if (!pro && !landscape && !lab) 64.dp else 8.dp)
-                            .background(Ink.copy(alpha = .84f), InstrumentShape).padding(8.dp), color = Record, style = Timecode)
-                    }
-                    if (horizon && !lab && !clearPreview) HorizonOverlay(Modifier.align(Alignment.Center).size(140.dp,48.dp))
-                    if (!lab && !clearPreview && instrument != ScopeMode.OFF && state.pipeline != Pipeline.DIRECT) {
-                        ScopeOverlay(engine, instrument, Modifier.align(Alignment.TopEnd).padding(8.dp), zebraLevel, edgeSensitivity, largeScope)
-                    }
-                    if (!lab && (pro || landscape) && state.pipeline != Pipeline.DIRECT && hasCamera && !state.active) {
-                        CompareKey(compare, Modifier.align(Alignment.BottomEnd).padding(8.dp)) { compare = it }
+                    if (!state.active && !lab && notice == null) {
+                        val captureSetting = when {
+                            state.photoMode && state.rawPhoto -> "RAW"
+                            state.photoMode && state.bracketSpacing > 0f -> "Bracketed photo"
+                            !state.photoMode && state.pipeline == Pipeline.BAKED -> "Baked look"
+                            !state.photoMode && state.pipeline == Pipeline.CLEAN -> "Preview look · clean video"
+                            else -> null
+                        }
+                        captureSetting?.let { Hint(it, Amber, Modifier.background(Ink, InstrumentShape).padding(4.dp)) }
                     }
                 }
             }
+        }
         if (library) {
             val panel = checkNotNull(drawer)
             Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
@@ -454,131 +521,50 @@ fun CameraApp(engine: CameraEngine) {
                         save = { preset -> saveName = if (preset) "" else currentSaved?.name.orEmpty(); saveAs = preset },
                         export = { item -> exportFile("${item.name}.json", storage.encode(item)) })
                 }
-                LibraryNav(panel, onCamera = { drawer = null; lab = false },
-                    onLab = {
-                        if (state.profile.hdr) { engine.tell("Select SDR to open Look Lab."); drawer = Drawer.OUTPUT; return@LibraryNav }
-                        if (state.photoMode) engine.photoMode(false)
-                        drawer = null
-                        if (state.pipeline == Pipeline.DIRECT) engine.configure(pipeline = Pipeline.CLEAN)
-                        lab = true
-                    },
+                LibraryNav(panel, onCamera = { drawer = null; lab = false }, onLab = ::openLab,
                     onLooks = { drawer = Drawer.LOOKS }, onMedia = { drawer = Drawer.MEDIA })
             }
-        } else if (!pro && !lab && !landscape) {
-            SimpleCapture(state, grade.look, quickLooks, notice, guide != "Off", Modifier.fillMaxSize(),
-                ::selectMode, { drawer = Drawer.SETTINGS }, { drawer = Drawer.MONITOR }, { drawer = Drawer.EXPOSURE },
-                { drawer = Drawer.LOOKS }, ::choose, { drawer = Drawer.MEDIA }, ::record, engine::flip, ::selectCaptureMode,
-                autoLook, autoStatus, ::toggleAutoLook, compareControl = {
-                    if (state.pipeline != Pipeline.DIRECT && hasCamera && !state.active) {
-                        CompareKey(compare, Modifier) { compare = it }
-                    }
-                }, preview = liveContent)
-        } else {
-            val margin = if (landscape) 12.dp else 16.dp
-            Column(Modifier.fillMaxSize().padding(horizontal = margin), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (!landscape || lab || !pro) Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically,
+        } else if (lab) {
+            val panelWidth = minOf(maxWidth * .46f, 340.dp)
+            val labControls: @Composable () -> Unit = {
+                LookLab(grade, split, history.isNotEmpty(), undone.isNotEmpty(), state.lite,
+                    change = { value, checkpoint -> edit(value, checkpoint) }, onSplit = { split = !split },
+                    undo = { undone = undone + grade; grade = history.last(); history = history.dropLast(1) },
+                    redo = { history = history + grade; grade = undone.last(); undone = undone.dropLast(1) },
+                    save = { saveName = currentSaved?.name.orEmpty(); saveAs = false }, looks = { drawer = Drawer.LOOKS })
+            }
+            Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IconKey(if (lab) ToolIcon.BACK else ToolIcon.SETTINGS, if (lab) "Back to camera" else "Settings",
-                        enabled = !state.active) { if (lab) lab = false else drawer = Drawer.SETTINGS }
-                    if (lab) Text("Look Lab", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    else {
-                        Box(Modifier.weight(1f)) { ModeSwitch(pro, !state.active, ::selectMode) }
-                        Key(if (state.photoMode) (if (state.rawPhoto) "DNG" else "JPEG") else "${state.format?.label ?: "—"} · ${state.fps ?: "Auto"}", enabled = !state.active) {
-                            drawer = Drawer.OUTPUT
-                        }
-                    }
-                }
-                if (!lab) CaptureModeSwitch(state, ::selectCaptureMode)
-                if (pro && !lab) {
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                        .clip(InstrumentShape).background(Panel),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        if (landscape) {
-                            IconKey(ToolIcon.SETTINGS, "Settings", enabled = !state.active) { drawer = Drawer.SETTINGS }
-                            Spacer(Modifier.width(4.dp))
-                        }
-                        if ("RES" !in hiddenHud) Telemetry("RES", if (state.photoMode) (if (state.rawPhoto) "DNG" else "JPEG") else state.format?.label ?: "—", !state.active) { drawer = Drawer.OUTPUT }
-                        if ("FPS" !in hiddenHud) Telemetry("FPS", if (state.photoMode) "Still" else state.fps?.let { "$it target" } ?: "Auto", !state.active && !state.photoMode) { drawer = Drawer.OUTPUT }
-                        if ("CODEC" !in hiddenHud) Telemetry("CODEC", if (state.photoMode) (if (state.rawPhoto) "RAW" else "JPEG") else state.profile.label, !state.active) { drawer = Drawer.OUTPUT }
-                        if ("LUT" !in hiddenHud) Telemetry("LUT", if (state.photoMode) "Off" else grade.look.name, !state.active && !state.photoMode) { drawer = Drawer.LOOKS }
-                        if ("LENS" !in hiddenHud) Telemetry("LENS", state.lens?.label ?: "—", !state.active) { drawer = Drawer.LENS }
-                        if ("STAB" !in hiddenHud) Telemetry("STAB", if (state.stabilization && !state.photoMode) "On" else "Off", !state.active && !state.photoMode) { drawer = Drawer.OUTPUT }
-                        if (landscape) {
-                            ModeSwitch(pro, !state.active, ::selectMode)
-                            Key("Auto Look", selected = autoLook, enabled = !state.active && !state.photoMode && !state.profile.hdr, action = ::toggleAutoLook)
-                        }
-                    }
-                }
-                val dock: @Composable (Boolean) -> Unit = { vertical ->
-                    CaptureDock(state, vertical, onRecord = ::record, onLibrary = { drawer = Drawer.MEDIA },
-                        onFlip = engine::flip, onTools = { drawer = Drawer.TOOLS })
+                    IconKey(ToolIcon.BACK, "Back to camera") { lab = false }
+                    Text("Look Lab", style = MaterialTheme.typography.titleLarge)
                 }
                 if (landscape) {
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (left && !lab) dock(true)
-                        if (!lab) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            IconKey(ToolIcon.SCOPE, "Monitoring", selected = instrument != ScopeMode.OFF) { drawer = Drawer.MONITOR }
-                            IconKey(ToolIcon.GRID, "Frame guides", selected = guide != "Off") { drawer = Drawer.MONITOR }
-                            IconKey(ToolIcon.LOOK, "Look Lab", enabled = !state.active && !state.photoMode && !state.profile.hdr) {
-                                if (state.pipeline == Pipeline.DIRECT) engine.configure(pipeline = Pipeline.CLEAN)
-                                lab = true
-                            }
-                            IconKey(ToolIcon.FLIP, "Switch camera", enabled = !state.active && state.lenses.size > 1,
-                                action = engine::flip)
-                        }
-                        Column(Modifier.weight(1f).fillMaxHeight()) {
-                            liveContent(Modifier.weight(1f).fillMaxWidth().clip(InstrumentShape))
-                            if (pro && !lab) ExposureStrip(state, hiddenHud) { drawer = it }
-                        }
-                        if (!left && !lab) dock(true)
-                        if (lab) Box(Modifier.widthIn(max = 340.dp).fillMaxHeight()) {
-                            LookLab(grade, split, history.isNotEmpty(), undone.isNotEmpty(), state.lite,
-                                change = { value, checkpoint -> edit(value, checkpoint) }, onSplit = { split = !split },
-                                undo = { undone = undone + grade; grade = history.last(); history = history.dropLast(1) },
-                                redo = { history = history + grade; grade = undone.last(); undone = undone.dropLast(1) },
-                                save = { saveName = currentSaved?.name.orEmpty(); saveAs = false }, looks = { drawer = Drawer.LOOKS })
-                        }
+                        liveContent(Modifier.weight(1f).fillMaxHeight().clip(InstrumentShape))
+                        Box(Modifier.widthIn(max = panelWidth).fillMaxHeight()) { labControls() }
                     }
                 } else {
-                    liveContent(Modifier.weight(if (lab) 1f else 1.7f).fillMaxWidth().clip(CardShape))
-                    if (pro && !lab) ExposureStrip(state, hiddenHud) { drawer = it }
-                    if (lab) Box(Modifier.weight(.9f).fillMaxWidth()) {
-                        LookLab(grade, split, history.isNotEmpty(), undone.isNotEmpty(), state.lite,
-                            change = { value, checkpoint -> edit(value, checkpoint) }, onSplit = { split = !split },
-                            undo = { undone = undone + grade; grade = history.last(); history = history.dropLast(1) },
-                            redo = { history = history + grade; grade = undone.last(); undone = undone.dropLast(1) },
-                            save = { saveName = currentSaved?.name.orEmpty(); saveAs = false }, looks = { drawer = Drawer.LOOKS })
-                    }
+                    liveContent(Modifier.weight(1f).fillMaxWidth().clip(CardShape))
+                    Box(Modifier.weight(.9f).fillMaxWidth()) { labControls() }
                 }
-                if (!lab) {
-                    CaptureStatus(state, notice ?: autoStatus)
-                    if (!pro && !state.photoMode) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item {
-                            Key("Auto Look", selected = autoLook, enabled = !state.active && !state.photoMode && !state.profile.hdr, action = ::toggleAutoLook)
-                            Key("Looks", enabled = !state.active) { drawer = Drawer.LOOKS }
-                        }
-                        items(originalLooks, key = { it.name }) { look ->
-                            Column(Modifier.width(88.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                LookSwatch(look, Modifier.fillMaxWidth().height(28.dp))
-                                Key(look.name, Modifier.fillMaxWidth(), selected = grade.look === look,
-                                    enabled = !state.active) { choose(look) }
-                            }
-                        }
-                    }
-                    if (!landscape && !state.photoMode) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Key("Auto Look", selected = autoLook, enabled = !state.active && !state.photoMode && !state.profile.hdr, action = ::toggleAutoLook)
-                        Key(grade.look.name, enabled = !state.active) { drawer = Drawer.LOOKS }
-                        Key("Colorist", enabled = !state.active, action = ::openColorist)
-                        Key("Look Lab", enabled = !state.active) {
-                            if (state.pipeline == Pipeline.DIRECT) engine.configure(pipeline = Pipeline.CLEAN)
-                            lab = true
-                        }
-                        Key("Guides", selected = guide != "Off") { drawer = Drawer.MONITOR }
-                        if (!pro) Key("Exposure") { drawer = Drawer.EXPOSURE }
-                    }
-                    if (!landscape) dock(false)
-                } else if (notice != null) Hint(notice, Amber)
+            }
+        } else {
+            val dock: @Composable () -> Unit = {
+                CaptureDock(state, landscape, hasCamera, ::selectCaptureMode, ::record, engine::flip,
+                    onPro = { drawer = Drawer.TOOLS }, review = reviewKey)
+            }
+            if (landscape) {
+                Row(Modifier.fillMaxSize()) {
+                    if (left) dock()
+                    liveContent(Modifier.weight(1f).fillMaxHeight())
+                    if (!left) dock()
+                }
+            } else {
+                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    liveContent(Modifier.weight(1f).fillMaxWidth())
+                    dock()
+                }
             }
         }
     }
@@ -588,99 +574,133 @@ fun CameraApp(engine: CameraEngine) {
         ModalBottomSheet(onDismissRequest = { drawer = null }, containerColor = Raised,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             Column(Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * .72f).dp)
-                .verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(panel.label, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                .padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (panel != Drawer.TOOLS && panel != Drawer.PHOTO_REVIEW) {
+                        IconKey(ToolIcon.BACK, "Back to Pro") { drawer = Drawer.TOOLS }
+                    }
+                    Text(panel.label, Modifier.weight(1f).semantics { heading() },
+                        style = MaterialTheme.typography.titleLarge)
                     Key("Close") { drawer = null }
                 }
-                state.message?.let { Hint(it, Amber) }
-                when (panel) {
-                    Drawer.OUTPUT -> OutputPanel(state, engine, photoGrade) { photoGrade = it }
-                    Drawer.EXPOSURE -> ExposurePanel(state, engine) { drawer = null; lab = true }
-                    Drawer.FOCUS -> FocusPanel(state, engine)
-                    Drawer.WB -> WhiteBalancePanel(state, engine) { drawer = null; lab = true }
-                    Drawer.LENS -> LensPanel(state, engine)
-                    Drawer.AUDIO -> AudioPanel(state, engine, ::setAudio)
-                    Drawer.TOOLS -> QuickControls { drawer = it }
-                    Drawer.MONITOR -> {
-                        MonitorPanel(guide, { guide = it }, state, instrument, { instrument = it })
-                        Section("Viewfinder layout")
-                        ToggleRow("Clear viewfinder", clearPreview) { clearPreview = it }
-                        Hint("Hides guides and sampled scopes, not the recording indicator or camera controls.")
-                        ToggleRow("Large scope", largeScope) { largeScope = it }
-                        ToggleRow("Horizon level", horizon) { value ->
-                            scope.launch { context.preferences.edit { it[horizonKey] = value } }
-                        }
-                        Hint("Zebras, focus edges and false color draw only on preview-only GPU surfaces, never on encoder outputs. Small maps remain available as a fallback.")
-                        Section("Pro HUD visibility")
-                        listOf("RES","FPS","CODEC","LUT","LENS","STAB","ISO","SHUTTER","WB","FOCUS","EV").forEach { item ->
-                            ToggleRow(item, item !in hiddenHud) { visible ->
-                                scope.launch { context.preferences.edit {
-                                    val current = it[hudKey].orEmpty()
-                                    it[hudKey] = if (visible) current - item else current + item
-                                } }
+                key(panel) {
+                    Column(Modifier.weight(1f, fill = false).fillMaxWidth()
+                        .verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (panel != Drawer.PHOTO_REVIEW) state.message?.let { Hint(it, Amber) }
+                        when (panel) {
+                            Drawer.PHOTO_REVIEW -> PhotoReviewPanel(photoReview) {
+                                engine.photoReview.clear()
+                                drawer = null
                             }
-                        }
-                        Key("Restore default HUD", Modifier.fillMaxWidth()) { scope.launch { context.preferences.edit { it.remove(hudKey) } } }
-                        if (instrument == ScopeMode.ZEBRA) {
-                            Precision("Clipping threshold", zebraLevel.toFloat(), 70f..100f, unit = "%") { zebraLevel = it.toInt() }
-                        }
-                        if (instrument == ScopeMode.PEAKING) {
-                            Precision("Edge sensitivity", edgeSensitivity.toFloat(), 0f..100f, unit = "%") { edgeSensitivity = it.toInt() }
+                            Drawer.OUTPUT -> OutputPanel(state, engine, photoGrade) { photoGrade = it }
+                            Drawer.EXPOSURE -> ExposurePanel(state, engine, ::openLab)
+                            Drawer.FOCUS -> FocusPanel(state, engine)
+                            Drawer.WB -> WhiteBalancePanel(state, engine, ::openLab)
+                            Drawer.LENS -> LensPanel(state, engine)
+                            Drawer.AUDIO -> AudioPanel(state, engine, ::setAudio)
+                            Drawer.TOOLS -> ProControls(state, remoteState.role != "Off", open = {
+                                if (it == Drawer.COLORIST) openColorist() else drawer = it
+                            }, openLab = ::openLab)
+                            Drawer.MONITOR -> {
+                                MonitorPanel(guide, { guide = it }, state, instrument, { instrument = it })
+                                Section("Viewfinder layout")
+                                ToggleRow("Clear viewfinder", clearPreview) {
+                                    clearPreview = it
+                                    if (it) compare = false
+                                }
+                                Hint("Hides guides, scopes, the horizon level and the A/B button.")
+                                ToggleRow("Large scope", largeScope) { largeScope = it }
+                                ToggleRow("Horizon level", horizon) { value ->
+                                    scope.launch { context.preferences.edit { it[horizonKey] = value } }
+                                }
+                                Hint("Zebras, focus edges and false color draw only on preview-only GPU surfaces, never on encoder outputs. Small maps remain available as a fallback.")
+                                if (!state.photoMode && state.pipeline != Pipeline.DIRECT) {
+                                    ToggleRow("Show preview A/B button", showCompare, enabled = !clearPreview) {
+                                        showCompare = it
+                                        if (!it) compare = false
+                                    }
+                                }
+                                CaptureReadouts(state, grade.look.name, hiddenHud)
+                                Section("Readout visibility")
+                                listOf("RES","FPS","CODEC","LUT","LENS","STAB","ISO","SHUTTER","WB","FOCUS","EV").forEach { item ->
+                                    ToggleRow(item, item !in hiddenHud) { visible ->
+                                        scope.launch { context.preferences.edit {
+                                            val current = it[hudKey].orEmpty()
+                                            it[hudKey] = if (visible) current - item else current + item
+                                        } }
+                                    }
+                                }
+                                Key("Restore default readouts", Modifier.fillMaxWidth()) { scope.launch { context.preferences.edit { it.remove(hudKey) } } }
+                                if (instrument == ScopeMode.ZEBRA) {
+                                    Precision("Clipping threshold", zebraLevel.toFloat(), 70f..100f, unit = "%") { zebraLevel = it.toInt() }
+                                }
+                                if (instrument == ScopeMode.PEAKING) {
+                                    Precision("Edge sensitivity", edgeSensitivity.toFloat(), 0f..100f, unit = "%") { edgeSensitivity = it.toInt() }
+                                }
+                            }
+                            Drawer.COLORIST -> {
+                                if (autoLook) {
+                                    val status = when {
+                                        state.profile.hdr -> "Auto Look paused for HLG capture."
+                                        state.pipeline == Pipeline.DIRECT -> "Auto Look paused in Direct."
+                                        state.active -> "Auto Look locked to ${grade.look.name}."
+                                        else -> autoReason
+                                    }
+                                    status?.let { Hint(it, Paper) }
+                                }
+                                AdaptiveLookPanel(autoPixels, grade, autoLook, adaptiveLook,
+                                enabled = !state.active && state.pipeline != Pipeline.DIRECT, busy = generating,
+                                toggleAuto = ::toggleAutoLook,
+                                changeAdaptive = { adaptiveLook = it; autoPicker.reset() },
+                                choose = { choice ->
+                                    originalLooks.firstOrNull { it.name == choice.name }?.let {
+                                        autoLook = false; autoReason = null; currentSaved = null
+                                        edit(Grade(look = it, strength = choice.strength))
+                                    }
+                                }, generate = ::generateScene,
+                                match = {
+                                    referenceSource = autoPixels?.copyOf()
+                                    referencePicker.launch(arrayOf("image/*"))
+                                },
+                                save = { saveName = grade.look.name; saveAs = false },
+                                export = { grade.look.cube?.let { cube ->
+                                    exportFile("generated-look.cube", buildString { cube.writeTo(this) })
+                                } })
+                            }
+                            Drawer.PRODUCTION -> ProductionPanel(state, engine)
+                            Drawer.REMOTE -> RemotePanel(engine.remote)
+                            Drawer.SETTINGS -> {
+                                Key("Microphone", Modifier.fillMaxWidth()) { drawer = Drawer.AUDIO }
+                                Key("Production & motion", Modifier.fillMaxWidth(), enabled = !state.active) { drawer = Drawer.PRODUCTION }
+                                Key("Paired camera remote", Modifier.fillMaxWidth(), enabled = !state.active) { drawer = Drawer.REMOTE }
+                                ToggleRow("Left-handed landscape", left, !state.active) {
+                                    scope.launch { context.preferences.edit { prefs -> prefs[leftKey] = it } }
+                                }
+                                Section("Performance profiles")
+                                KeysRow {
+                                    Key("Low load", enabled = !state.active && !state.photoMode) {
+                                        engine.performancePreset(true)
+                                        scope.launch { context.preferences.edit { it[liteKey] = true } }
+                                    }
+                                    Key("Balanced", enabled = !state.active && !state.photoMode) {
+                                        engine.performancePreset(false)
+                                        scope.launch { context.preferences.edit { it[liteKey] = false } }
+                                    }
+                                }
+                                Hint("Low load prioritizes direct SDR recording. Balanced uses clean capture with preview grading. Both use advertised formats; actual FPS is measured.")
+                                ToggleRow("Lite preview", state.lite, !state.active) { enabled ->
+                                    engine.setLite(enabled)
+                                    scope.launch { context.preferences.edit { it[liteKey] = enabled } }
+                                }
+                                Hint("Lite skips preview bloom and halation. Baked capture uses the full selected grade.")
+                                Hint("Auto Look analyzes local color and light to pick a look before recording. A look stays fixed during each take.")
+                                Key("Export device report") { exportFile("cinematic-device.json", deviceReport().toString(2)) }
+                                Text(deviceReport().toString(2), style = Timecode, color = Secondary)
+                            }
+                            Drawer.LOOKS, Drawer.MEDIA, Drawer.VIDEO_REVIEW -> Unit
                         }
                     }
-                    Drawer.COLORIST -> AdaptiveLookPanel(autoPixels, grade, autoLook, adaptiveLook,
-                        enabled = !state.active && state.pipeline != Pipeline.DIRECT, busy = generating,
-                        toggleAuto = ::toggleAutoLook,
-                        changeAdaptive = { adaptiveLook = it; autoPicker.reset() },
-                        choose = { choice ->
-                            originalLooks.firstOrNull { it.name == choice.name }?.let {
-                                autoLook = false; autoReason = null; currentSaved = null
-                                edit(Grade(look = it, strength = choice.strength))
-                            }
-                        }, generate = ::generateScene,
-                        match = {
-                            referenceSource = autoPixels?.copyOf()
-                            referencePicker.launch(arrayOf("image/*"))
-                        },
-                        save = { saveName = grade.look.name; saveAs = false },
-                        export = { grade.look.cube?.let { cube ->
-                            exportFile("generated-look.cube", buildString { cube.writeTo(this) })
-                        } })
-                    Drawer.PRODUCTION -> ProductionPanel(state, engine)
-                    Drawer.REMOTE -> RemotePanel(engine.remote)
-                    Drawer.SETTINGS -> {
-                        Key(if (state.photoMode) "Photo format" else "Recording format", Modifier.fillMaxWidth()) { drawer = Drawer.OUTPUT }
-                        Key("Microphone", Modifier.fillMaxWidth()) { drawer = Drawer.AUDIO }
-                        Key("Production & motion", Modifier.fillMaxWidth(), enabled = !state.active) { drawer = Drawer.PRODUCTION }
-                        Key("Paired camera remote", Modifier.fillMaxWidth(), enabled = !state.active) { drawer = Drawer.REMOTE }
-                        Key("Auto Look & colorist", Modifier.fillMaxWidth(), enabled = !state.active && !state.profile.hdr, action = ::openColorist)
-                        ToggleRow("Left-handed landscape", left, !state.active) {
-                            scope.launch { context.preferences.edit { prefs -> prefs[leftKey] = it } }
-                        }
-                        Section("Performance profiles")
-                        KeysRow {
-                            Key("Low load", enabled = !state.active && !state.photoMode) {
-                                engine.performancePreset(true)
-                                scope.launch { context.preferences.edit { it[liteKey] = true } }
-                            }
-                            Key("Balanced", enabled = !state.active && !state.photoMode) {
-                                engine.performancePreset(false)
-                                scope.launch { context.preferences.edit { it[liteKey] = false } }
-                            }
-                        }
-                        Hint("Low load prioritizes direct SDR recording. Balanced uses clean capture with preview grading. Both use advertised formats; actual FPS is measured.")
-                        ToggleRow("Lite preview", state.lite, !state.active) { enabled ->
-                            engine.setLite(enabled)
-                            scope.launch { context.preferences.edit { it[liteKey] = enabled } }
-                        }
-                        Hint("Lite skips preview bloom and halation. Baked capture uses the full selected grade.")
-                        Hint("Auto Look analyzes local color and light to pick a look before recording. A look stays fixed during each take.")
-                        Key("Export device report") { exportFile("cinematic-device.json", deviceReport().toString(2)) }
-                        Text(deviceReport().toString(2), style = Timecode, color = Secondary)
-                    }
-                    Drawer.LOOKS, Drawer.MEDIA -> Unit
                 }
             }
         }
@@ -801,22 +821,6 @@ private fun Viewfinder(engine: CameraEngine, target: PreviewView, modifier: Modi
 }
 
 @Composable
-private fun CaptureDock(state: CaptureState, vertical: Boolean, onRecord: () -> Unit, onLibrary: () -> Unit,
-                        onFlip: () -> Unit, onTools: () -> Unit) {
-    val keys: @Composable () -> Unit = {
-        IconKey(ToolIcon.LIBRARY, "Media library", enabled = !state.active, action = onLibrary)
-        RecordKey(state.busy, state.busy == Take.RECORDING || (state.busy == Take.IDLE && state.ready), onRecord, state.photoMode)
-        if (!vertical) IconKey(ToolIcon.FLIP, "Switch camera", enabled = !state.active && state.lenses.size > 1, action = onFlip)
-        IconKey(ToolIcon.TOOLS, "Manual controls", action = onTools)
-    }
-    if (vertical) Column(Modifier.width(76.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally) { keys() }
-    else Row(Modifier.fillMaxWidth().heightIn(min = 84.dp), horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically) { keys() }
-}
-
-@Composable
 internal fun CaptureStatus(state: CaptureState, notice: String?) {
     Column(Modifier.fillMaxWidth().background(Panel).padding(horizontal = 8.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -857,7 +861,9 @@ private fun CompareKey(compare: Boolean, modifier: Modifier, toggle: (Boolean) -
 @Composable
 private fun LibraryBody(panel: Drawer, modifier: Modifier, engine: CameraEngine, revision: Int,
                         export: (String, String) -> Unit, looks: @Composable () -> Unit) {
-    if (panel == Drawer.MEDIA) MediaPanel(engine, revision, export, modifier)
+    if (panel == Drawer.MEDIA || panel == Drawer.VIDEO_REVIEW) {
+        MediaPanel(engine, revision, export, modifier, openLatest = panel == Drawer.VIDEO_REVIEW)
+    }
     else Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) { looks() }
 }
